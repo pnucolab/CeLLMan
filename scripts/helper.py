@@ -4736,6 +4736,10 @@ def cmd_consensus_round(a):
     for p in (st.get("cluster_paths") or []): ncnt[p]=ncnt.get(p,0)+1
     files=[f.strip() for f in str(a.decisions).split(",") if f.strip()]
     if len(files)<2: sys.exit("[consensus-round] --decisions needs >= 2 judge files (comma-separated)")
+    # 2 judges have no majority: need would be 2, i.e. unanimity. The docs forbid it; enforce it here
+    # so an even split cannot run as a silent all-or-nothing gate.
+    if len(files)==2: sys.exit("[consensus-round] 2 judges have no majority (need would be 2 = "
+                               "unanimity). Use an odd number of judges -- 3 is the default.")
     names=[n.strip() for n in str(a.names).split(",") if n.strip()] if a.names else []
     if names and len(names)!=len(files): sys.exit("[consensus-round] --names must have one name per --decisions file")
     if not names: names=[f"judge{i+1}" for i in range(len(files))]

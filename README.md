@@ -24,7 +24,8 @@ uv pip install -r CeLLMan/requirements.txt
 
 Then register the skill and both agents with your LLM host. **Both** are needed: annotation runs as a
 3-judge ensemble by default — the `annotate-lead` owns the run and adjudicates, and three
-`annotate-expert` judges supply the independent judgments it merges.
+`annotate-expert` judges supply the independent judgments it merges. The prompt itself names no agent —
+`/annotate-mode` means `annotate-lead` — so the ensemble is the default without the user asking for it.
 
 ```bash
 # claude code

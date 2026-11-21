@@ -4,6 +4,11 @@ Give your LLM (the **caller**) a command like the ones below. The caller spawns 
 `annotate-lead` agent per dataset, in parallel**, each with its **own `out` directory**, and each
 runs `init → judge → finalize` autonomously to write `obs['cellman_annotation']`.
 
+**The prompt does not name an agent.** `/annotate-mode` always means `annotate-lead`, and
+`/annotate-reference-mode` a single `annotate-expert`; the skill tells the caller which to spawn. Naming
+one anyway overrides that, so a prompt saying `annotate-expert` on an ordinary run silently turns the
+ensemble off — leave the agent out and the default holds.
+
 **By default each dataset is annotated three times and merged.** The lead spawns **three
 `annotate-expert` judges**, hands all three the same round's profiles, and adjudicates their three
 independent judgments per cell type — the deepest Cell-Ontology term that a majority of them support —
@@ -30,7 +35,7 @@ Invoke the skill with `/annotate-mode`:
 > For a **single** dataset:
 
 ```
-/annotate-mode Annotate the h5ad file below using the annotate-lead agent.
+/annotate-mode Annotate the h5ad file below.
 
 - input  : /path/mouse_brain.h5ad
 - tissue : mouse, brain
@@ -41,7 +46,7 @@ Invoke the skill with `/annotate-mode`:
 
 > For **multiple** datasets:
 ```
-/annotate-mode Annotate the h5ad files below using the annotate-lead agent.
+/annotate-mode Annotate the h5ad files below.
 Run each dataset as an INDEPENDENT agent IN PARALLEL — one agent per dataset, each with its
 OWN --out directory.
 Do NOT annotate, read any out directory, or run helper.py yourself — only spawn the agents and
@@ -63,11 +68,12 @@ Common:
 
 ## Codex
 
-Invoke the skill with `$annotate-mode`; the lead agent is `annotate_lead` and its judges are `annotate_expert`:
+Invoke the skill with `$annotate-mode`. The agents are registered as `annotate_lead` (the run's owner)
+and `annotate_expert` (its judges); the prompt does not name them:
 
 > For a **single** dataset:
 ```
-$annotate-mode Annotate the h5ad file below using the annotate_lead agent.
+$annotate-mode Annotate the h5ad file below.
 
 - input  : /path/mouse_brain.h5ad
 - tissue : mouse, brain
@@ -78,7 +84,7 @@ $annotate-mode Annotate the h5ad file below using the annotate_lead agent.
 
 > For **multiple** datasets:
 ```
-$annotate-mode Annotate the h5ad files below using the annotate_lead agent.
+$annotate-mode Annotate the h5ad files below.
 Run each dataset as an INDEPENDENT agent IN PARALLEL — one agent per dataset, each with its
 OWN --out directory.
 Do NOT annotate, read any out directory, or run helper.py yourself — only spawn the agents and

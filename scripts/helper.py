@@ -185,6 +185,14 @@ _ORGAN_AMBIGUOUS = {
 _TISSUE_NOISE = ("tissue", "sample", "section", "slide", "biopsy", "specimen", "organ", "data",
                  "dataset", "whole", "adult", "normal", "healthy")
 
+# A developmental dataset is annotated by OVERLAYING the embryo module on the organ module(s): the
+# embryo wing is served EMBRYO-SPECIFIC-ONLY (transient backbone types), while organ-committed
+# developmental cells (embryonic cardiomyocyte, fetal hepatocyte, ...) live in the organ wings. So a
+# tissue carrying any of these tokens resolves to {organ module(s)} + the 'embryo' module, and a bare/
+# 'whole' embryo resolves to {every served organ} + 'embryo'. The engine then decides organ(adult) vs
+# embryo-specific per cluster by the usual REAL/DEEPEST marker test.
+_EMBRYO_TOKENS = {"embryo", "embryonic", "fetal", "foetal", "prenatal", "antenatal"}
+
 def _norm_key(s):
     """Free text -> comparison key: lowercase, articles dropped, separators unified to '_'."""
     s = str(s or "").strip().lower()
@@ -253,6 +261,35 @@ def _resolve_module(species, tissue, server_url=None, wings=None):
         return rec
 
     served_set = set(served)
+    # ---- EMBRYO OVERLAY (2026-11-27): (species, organ, embryo) -> organ module(s) + embryo backbone ----
+    # "mouse embryo brain" -> [brain, embryo]; "mouse (whole) embryo" -> [every served organ, embryo].
+    # 'modules' is the exact --organ list the caller feeds to init (comma-joined); 'embryo_overlay'
+    # flags the mode; 'append_module' tells the caller to add 'embryo' after the user picks an
+    # ambiguous organ. The embryo module is appended LAST so the organ wing stays primary in
+    # _merge_slim_indexes (its common-term hierarchy wins; embryo backbone terms are not common).
+    etoks = set(_norm_key(tissue).split("_"))
+    if (etoks & _EMBRYO_TOKENS) and ("embryo" in served_set):
+        organ_toks = [t for t in _norm_key(tissue).split("_")
+                      if t and t not in _EMBRYO_TOKENS and t not in _TISSUE_NOISE]
+        organs_all = [o for o in served if o not in ("embryo", "common")]
+        if not organ_toks:                                      # (whole) embryo = all organs + backbone
+            rec.update({"status": "exact", "embryo_overlay": True, "organ": "whole_embryo",
+                        "modules": organs_all + ["embryo"], "candidates": [], "can_serve_together": True,
+                        "note": "whole-embryo = every served organ module + the embryo backbone"})
+            return rec
+        sub = _resolve_module(species, "_".join(organ_toks), base, wings)   # resolve the organ part alone
+        if sub.get("status") == "exact":
+            rec.update({"status": "exact", "embryo_overlay": True, "organ": sub["organ"],
+                        "modules": [sub["organ"], "embryo"], "candidates": [], "can_serve_together": True})
+            return rec
+        if sub.get("status") == "candidates":                  # organ part ambiguous: let the caller ask,
+            sub["embryo_overlay"] = True                        #   then append 'embryo' to the chosen organ(s)
+            sub["append_module"] = "embryo"
+            return sub
+        rec.update({"status": "exact", "embryo_overlay": True, "organ": "embryo",   # organ part unresolved
+                    "modules": ["embryo"], "candidates": [], "can_serve_together": False,
+                    "note": "organ part unresolved; serving the embryo backbone alone"})
+        return rec
     for key in _norm_variants(tissue):
         if key in served_set:                                   # an exact module name is never questioned
             rec.update({"status": "exact", "organ": key, "n_terms": n_of[(sp, key)],

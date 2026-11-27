@@ -363,6 +363,23 @@ notebook — so the h5ad arrives already clustered):**
    guesswork, and never silently substitute a "close" organ. A `match_type=token` candidate is the
    weakest kind (a served name appeared as a word of the input, e.g. `left kidney` → `kidney`) — treat
    it as a question, never as a match.
+7. **EMBRYO / DEVELOPMENTAL OVERLAY (`embryo_overlay=true`).** When the tissue carries a developmental
+   token (`embryo`/`embryonic`/`fetal`/`prenatal`), `resolve-module` returns `embryo_overlay=true` and
+   the embryo module is served as an **overlay on the organ module(s)**, never alone: organ-committed
+   developmental cells (embryonic cardiomyocyte, fetal hepatocyte, …) live in the ORGAN wings, and the
+   `embryo` module carries only the embryo-SPECIFIC transient types (gastrulation, germ-layer
+   progenitors, placodes, neural crest, …). Pass the resolver's module list straight through:
+   - **`status="exact"` with a `modules` array** → `--organ <modules joined by commas>` verbatim
+     (e.g. `mouse embryo brain` → `modules:["brain","embryo"]` → `--organ brain,embryo`). `embryo` is
+     already last so the organ wing stays primary in the merge. The engine then decides, per cluster, an
+     embryo-specific identity (when its markers are REAL) vs the adult/organ term — no stage input needed.
+   - **`organ="whole_embryo"`** (bare / "whole" embryo) → `modules` is **every served organ + `embryo`**;
+     pass them all. Say that this is a whole-embryo run with a body-wide label space (large; cross-organ
+     force-fit is easier, so the REAL/DEEPEST bar matters more than ever).
+   - **`status="candidates"` with `append_module="embryo"`** → the organ part was ambiguous: ask the
+     organ question as in step 4/5, then **append `,embryo`** to whatever organ(s) the user picks.
+   Never drop the `embryo` module from the list, and never serve the old whole-body union
+   (`?include=developmental` is a legacy portal view, not for annotation).
 
 The agent re-validates whatever `(species, organ)` it is handed. If it is not an exact served module and the
 caller did not record a user confirmation, the agent **stops and returns `MODULE_CONFIRM_REQUIRED` + candidates**

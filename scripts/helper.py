@@ -1814,8 +1814,34 @@ def _graph_evidence(fon, lf, pin, IDM, octx, frac=0.30, lf_on=1.5, pin_min=0.25,
         strength={ln:max((lvl(g) for g in idxs if on_present(g)), default=0.0) for ln,idxs in lin_pool.items()}
         strength={ln:s for ln,s in strength.items() if s>0}
         if not strength or max(strength, key=lambda k:strength[k]) not in lin_class:
-            return {"lineage":None,"anchors":[],"verdict":"no_lineage","cp":[],
-                    "lineage_ambiguous":False,"codominant_lineages":[],"dominant_region":[]}
+            # MULTI-ORGAN lineage inheritance (fix A). In a multi-organ overlay the lineage call can come back
+            #   empty for a REAL minority identity whose own subtype DF is firing, because the lineage is
+            #   decided from the ANCESTOR lineage's pan-markers (epithelial Epcam/Cdh1/Krt8) and those drop out
+            #   under sparse capture while the leaf's exclusive subtype DF (PT Slc34a1 ON 100%) survives. A
+            #   confirmed enriched EXCLUSIVE defining marker vouches for its own term's lineage through the KG
+            #   IS_A hierarchy — so credit that lineage here instead of flooring to no_lineage. SCOPE: only when
+            #   >=2 organ wings are served (single-organ runs never enter this branch -> byte-identical). SAFE:
+            #   the trigger is on_anchor (enriched vs-rest) AND the DF is not a pan marker (not in pan_disc,
+            #   degree<12), so a flat ambient / pan marker can never revive a false lineage; selection below runs every
+            #   existing anchor/corroboration gate, so this only keeps the lineage alive, it does not force a term.
+            if len(_organ_wings(terms)) >= 2:
+                _PANr = octx.get("pan_disc") or set()   # engine's broad-marker set (degree>=12): excludes true pan
+                _root2ln = {}                            #   markers (Krt8/Vim) but ADMITS a rich type's own subtype
+                for _ln, _ct in lin_class.items():       #   DF (PT Slc34a1 is degree 4 via S1/S2/S3, NOT pan). Ambient
+                    _root2ln.setdefault(IDM["root"].get(_ct, _ct), _ln)   #   protection stays with on_anchor (enriched).
+                for _tid in terms:
+                    _dfx = [g for g in defn.get(_tid, ()) if gname(g).upper() not in _PANr and on_anchor(g)]
+                    if not _dfx:
+                        continue
+                    _ln = _root2ln.get(IDM["root"].get(_tid, _tid))
+                    if _ln is None:
+                        continue
+                    _sv = max(lvl(g) for g in _dfx)
+                    if _sv > strength.get(_ln, 0.0):
+                        strength[_ln] = _sv
+            if not strength or max(strength, key=lambda k:strength[k]) not in lin_class:
+                return {"lineage":None,"anchors":[],"verdict":"no_lineage","cp":[],
+                        "lineage_ambiguous":False,"codominant_lineages":[],"dominant_region":[]}
         best=max(strength.items(), key=lambda kv:kv[1]); LIN_RATIO=0.5
         codom=sorted([ln for ln,s in strength.items() if s>=LIN_RATIO*best[1]], key=lambda ln:-strength[ln])
         lineage_ambiguous=len(codom)>=2
@@ -2283,6 +2309,53 @@ def _bimodal_split(Xleaf, IDM, octx, lineage_label, genes_arr,
     _reg_d=dict(regs)
     return [{"label":lab.get(r,r),"markers_present":[str(genes_arr[g]) for g in _reg_d.get(r,[])[:4]]}
             for r in (best[1],best[2])]
+
+def _cross_lineage_cocluster(Xleaf, IDM, octx, lf, genes_arr, absent_rg=None,
+                             fold_log2=2.0, cofrac_min=0.03, max_rs=2, min_df=2, cap=4):
+    """CROSS-LINEAGE CO-CLUSTER detector (MULTI-ORGAN merge only). A rare cell type can co-cluster with an
+    UNRELATED type at coarse Leiden and be entirely missed, because every existing split trigger is
+    lineage-bounded: descend puts only the assigned lineage's KG children on the axis, and df_present is
+    lineage-GATED (L2983), so the hidden type's own defining markers never reach any gate. Real case: an E16.5
+    mast-cell leaf (Cma1/Cpa3 ON) that is ~23% choroid plexus epithelial cell (Folr1 44x / Kcne2 73x, disjoint
+    cells) — invisible to df_present/mixture/bimodal/sibling.
+    This detector finds a term whose >=min_df OWN EXCLUSIVE (region_share<=max_rs, non-pan) DEFINING markers are
+    fold-ON (log2fold>=fold_log2) AND CO-DETECTED per-cell (>=cofrac_min of the leaf carries >=2 of them). The
+    per-cell co-detection of >=2 EXCLUSIVE DFs is exactly what separates a genuine disjoint co-population from
+    cross-lineage AMBIENT bleed (a lone high-copy SHARED gene such as Ttr never clears this bar), so it can
+    SAFELY bypass the lineage gate that (correctly) blocks the ambient case.
+    Lineage-AGNOSTIC: it surfaces every such hidden population; the CONSUMER (_validate / the finalize split
+    gate) drops the ones whose root == the chosen label's root (same lineage -> already handled by df_present),
+    so only genuinely cross-lineage co-clusters trigger a split. MULTI-ORGAN only (>=2 organ wings) ->
+    single-organ runs are byte-identical. Guards mirror _bimodal_split / the finalize gate (normal-only, not
+    DEPRECATED, reference-mode assignable, F-B absent-region). Returns [{term_id,label,markers,cofrac,maxfold}]."""
+    terms=octx.get("terms",{}) or {}
+    if len(_organ_wings(terms))<2: return []                       # multi-organ merge only (single-organ untouched)
+    root=IDM.get("root",{}); defn=IDM.get("defn",{}); rs=IDM.get("region_share") or IDM.get("share") or {}
+    lab=IDM.get("lab",{}); region_of=IDM.get("region_of",{})
+    _ASSIGN=octx.get("assignable"); _absent=absent_rg or set(); ng=len(lf)
+    cands=[]
+    for tid,dfi in defn.items():
+        if _ASSIGN is not None and tid not in _ASSIGN: continue                      # reference mode: non-labelable
+        t=terms.get(tid) or {}
+        if (t.get("D") or "normal")!="normal": continue                             # disease/state term is not a discrete pole
+        if "DEPRECATED" in (t.get("L","") or ""): continue
+        if region_of.get(tid,tid) in _absent: continue                              # F-B: region absent from the section
+        excl=[g for g in dfi if rs.get(g,99)<=max_rs and 0<=g<ng and lf[g]>=fold_log2]   # exclusive DFs fold-ON
+        if len(excl)<min_df: continue
+        cands.append((tid,excl))
+    if not cands: return []
+    allc=sorted({g for _,ex in cands for g in ex})
+    sub=Xleaf[:,allc]
+    sub=np.asarray(sub.todense() if hasattr(sub,"todense") else (sub.toarray() if hasattr(sub,"toarray") else sub))
+    on=(sub>0.5); pos={g:k for k,g in enumerate(allc)}; out=[]
+    for tid,excl in cands:
+        cols=[pos[g] for g in excl]
+        co=float((on[:,cols].sum(axis=1)>=2).mean())                                # fraction carrying >=2 of them
+        if co>=cofrac_min:
+            out.append({"term_id":tid,"label":lab.get(tid,tid),"markers":[str(genes_arr[g]) for g in excl],
+                        "cofrac":round(co,3),"maxfold":round(float(2.0**max(lf[g] for g in excl)),1)})
+    out.sort(key=lambda d:-d["cofrac"])
+    return out[:cap]
 
 # The KG tier is the **only** source of truth for the state decision.
 #   Inferring state from label keywords (developmental / neuroblast / radial glia / immature / reactive
@@ -2977,6 +3050,15 @@ def _profile_leaves(X, genes, leaf_arr, leaves, ont_gene_set, ont_protected,
                 _hi=(gmu_arr+gsd_arr) if (gmu is not None and gsd is not None) else None
                 _exm=_exclusive_mixture(_Xl, IDM, octx, _exm_lin, genes_arr, hi_thr=_hi)
                 if _exm: entry["exclusive_mixture"]=_exm
+            # CROSS-LINEAGE CO-CLUSTER (multi-organ merge only) — a disjoint co-population from a DIFFERENT
+            #   lineage buried under this leaf's dominant identity (choroid plexus Folr1/Kcne2 under a mast-cell
+            #   leaf). Lineage-bounded descend + lineage-gated df_present never surface it; the per-cell
+            #   co-detection of >=2 EXCLUSIVE defining markers is the ambient-proof evidence. Top-level leaves
+            #   only (the never-descended backstop); consumed by _validate (CROSS_LINEAGE_COCLUSTER) + the
+            #   finalize split gate, which drop same-lineage hits.
+            if IDM is not None and "." not in str(path):
+                _clc=_cross_lineage_cocluster(X[np.asarray(leaf_arr)==path], IDM, octx, lf, genes_arr, absent_rg=absent_rg)
+                if _clc: entry["cross_lineage_cocluster"]=_clc
             # CONTEXT-AXIS (§4.3) — DETERMINISTIC zonation/layer subtyping. When the lineage matches the applies_to
             #   of a ca axis declared by the module, score the per-pole context_markers -> if mixed (>=2 poles present)
             #   the parent becomes a split target; on a sub-leaf, propose dominant_pole -> suggested_subtype. The
@@ -3837,6 +3919,31 @@ def _validate(decisions, st, out):
                         f"Terminated as '{idx[tid].get('L')}', yet the discriminative markers of sibling subtypes under the same parent "
                         f"({', '.join(sibs[:4])}) coexist in this cluster.",
                         "A minority sibling type may be mixed in -> needs_subclustering. (If the split does not separate them, terminate as is.)")
+            # CROSS_LINEAGE_COCLUSTER: a disjoint co-population from a DIFFERENT lineage hides under this
+            #   confident single-identity floor (choroid plexus Folr1/Kcne2 under a mast-cell leaf). The
+            #   lineage-bounded descend + lineage-gated df_present never surface it; the profile's per-cell
+            #   co-detection of >=2 EXCLUSIVE defining markers is the ambient-proof evidence. depth-0 only;
+            #   same-lineage hits are dropped (those are the df_present path).
+            if tid in idx and lf.count(".")==0 and (p.get("cross_lineage_cocluster")):
+                def _rootid(x):
+                    seen=set()
+                    while x and x not in seen:
+                        seen.add(x); ps=[q for q in (idx.get(x,{}).get("P") or []) if q in idx]
+                        if not ps: return x
+                        x=ps[0]
+                    return x
+                _croot=_rootid(tid)
+                _clc=[c for c in p["cross_lineage_cocluster"]
+                      if c.get("term_id") in idx and _rootid(c["term_id"])!=_croot]
+                if _clc:
+                    _names="; ".join("%s (%s, %sx, %.0f%% co-det)"%(c["label"], "/".join(c.get("markers",[])[:3]),
+                                     c.get("maxfold"), 100*c.get("cofrac",0)) for c in _clc[:3])
+                    _cmd="subcluster --candidates '[\"%s\", \"%s\"]'"%(idx[tid].get("L",""), _clc[0]["label"])
+                    add(lf,"CROSS_LINEAGE_COCLUSTER","warn",
+                        f"Terminated as '{idx[tid].get('L')}', but a DIFFERENT-lineage population co-clusters here: {_names}. "
+                        f"Its OWN exclusive defining markers are fold-ON and co-detected in a disjoint cell subset "
+                        f"(not ambient — ambient never co-detects >=2 exclusive defining markers).",
+                        f"-> needs_subclustering: {_cmd} (the two disjoint identities). If the split does not separate them, terminate as is.")
             hit=oh.get(tid)
             if hit and bool(d.get("subclass_resolved",True)):
                 up_auc={_U(r[0]):r[1] for r in (p.get("up") or [])}
@@ -3979,6 +4086,20 @@ def _finalize_review(decisions, st, out, max_depth=1, large_min_n=1500):
         #   needs no _mix_inreg region check; _lin_ok still guards cross-lineage ambient.
         _bim=p.get("bimodal_subtypes") or []
         bimodal_trigger=_lin_ok and len(_bim)>=2
+        # CROSS-LINEAGE CO-CLUSTER backstop (multi-organ only): a disjoint co-population from a DIFFERENT
+        #   lineage buried under this confident single-identity floor (choroid plexus under a mast-cell leaf).
+        #   The detector's per-cell co-detection of >=2 EXCLUSIVE defining markers is ambient-proof, so — unlike
+        #   the mixture/bimodal paths — this one deliberately does NOT require _lin_ok (cross-lineage is the
+        #   point). Same-lineage hits are dropped (those are the df_present path), as is the chosen label's own
+        #   lineage. depth-0 only. The candidates for the split are the chosen label (carried in the entry) plus
+        #   these cross-lineage labels.
+        _clc_labs=[]
+        for c in (p.get("cross_lineage_cocluster") or []):
+            _ct=c.get("term_id"); _cl=c.get("label")
+            if _ct in idx and _cl and _root_lab(_ct)!=_root_lab(tid) \
+               and (lab2D.get(_cl) or "normal")=="normal" and "DEPRECATED" not in _cl and _cl not in _clc_labs:
+                _clc_labs.append(_cl)
+        cross_trigger=(lf.count(".")==0 and len(_clc_labs)>=1)
         if not resolved:
             cs={c["term_id"]:c for c in (p.get("candidate_subtypes") or [])}
             kids=(cs.get(tid) or {}).get("children_resolvable") or []
@@ -3999,8 +4120,9 @@ def _finalize_review(decisions, st, out, max_depth=1, large_min_n=1500):
             _region_gated=bool(_ge.get("dominant_region"))
             if not (_region_gated and len(strong)>=2):
                 strong=[lab for lab in strong if lab in dfp]            # non-region floor: only DF-CONFIRMED children
-            if len(strong)<2 and not mixture_trigger and not bimodal_trigger: continue   #   >=2 children (region floor: subtypes unique to that region) OR a graph_evidence mixture OR per-cell bimodality
-            split_kind="children"
+            if cross_trigger: strong=strong+[l for l in _clc_labs if l not in strong]   # add the hidden cross-lineage identity/identities
+            if len(strong)<2 and not mixture_trigger and not bimodal_trigger and not cross_trigger: continue   #   >=2 children (region floor: subtypes unique to that region) OR a graph_evidence mixture OR per-cell bimodality OR a cross-lineage co-cluster
+            split_kind="cross_lineage" if (cross_trigger and not dfp) else "children"
         else:
             # resolved subclass: looks at *siblings* rather than children. If the chosen subtype coexists with >=1
             # other normal sibling subtype in subtype_groups (same parent), a sibling type is present in this leaf as
@@ -4021,8 +4143,9 @@ def _finalize_review(decisions, st, out, max_depth=1, large_min_n=1500):
                     if (lab2D.get(lab) or "normal")!="normal": continue
                     strong.append(lab)
             strong=[lab for lab in strong if lab in dfp]                # only DF-CONFIRMED siblings — kills ambient false siblings (BLA/PAG/thalamic in a cortical leaf)
-            if len(strong)<1 and not mixture_trigger and not bimodal_trigger: continue
-            split_kind="siblings"
+            if cross_trigger: strong=strong+[l for l in _clc_labs if l not in strong]   # add the hidden cross-lineage identity/identities
+            if len(strong)<1 and not mixture_trigger and not bimodal_trigger and not cross_trigger: continue
+            split_kind="cross_lineage" if (cross_trigger and not [lab for lab in strong if lab in dfp]) else "siblings"
         # k = an estimate of how many distinct types would separate: DF-confirmed siblings (strong) u graph_evidence.mixture_subtypes (diluted coexistence) u bimodal.
         if not strong and _mix_inreg: strong=[m.get("label","") for m in _mix_inreg if m.get("label")]
         if not strong and _bim: strong=[m.get("label","") for m in _bim if m.get("label")]
@@ -4055,6 +4178,7 @@ def _finalize_review(decisions, st, out, max_depth=1, large_min_n=1500):
         start_res=round(min(2.0, _res_for(nexp) * (1.5 ** depth)), 2)
         cands.append({"cluster_path":lf,"n_cells":n,"label":d.get("label",""),"term_id":tid,
                       "subclass_resolved":resolved,"split_kind":split_kind,
+                      "cross_hidden":(list(_clc_labs) if cross_trigger else []),  # cross-lineage hidden identities — ORTHOGONAL to split_kind; drives the un-bypassable hold even when same-lineage df_present children also exist (which would otherwise force split_kind='children'/'siblings')
                       "density_pct":dens.get("pct"),"low_frac":lfrac,"split_depth":depth,
                       "reason_code":d.get("reason_code",""),"resolvable_children":strong[:8],
                       "n_expected":nexp,"start_resolution":start_res})
@@ -4218,6 +4342,29 @@ def _finalize_review(decisions, st, out, max_depth=1, large_min_n=1500):
     #   co-present) ⇒ still under-resolved → raise γ ×1.5 and re-split; (b) sub-leaves with no distinct identity
     #   (split_no_gain) ⇒ over-fragmented → already merge by identity, stop. Per-cluster (each cand carries
     #   start_resolution); the global value = max so a single --resolution covers the most heterogeneous path.
+    # CROSS-LINEAGE HARD HOLD (partition out of the bypassable split_candidates): a leaf hiding a
+    #   DIFFERENT-lineage population (the detector required >=2 of the hidden term's OWN exclusive defining
+    #   markers fold-ON AND co-detected per-cell — ambient-proof). This is NOT an ordinary over-split-risk
+    #   class floor: the assigned lineage has no KG child carrying the hidden identity, so a plain
+    #   `subcluster --paths` cannot surface it and a confident within-lineage judge dismisses the foreign
+    #   markers as ambient. It must be separated on an EXPLICIT two-term axis (`subcluster --candidates`) and
+    #   is un-bypassable by --accept-large (only --force) — the must_descend philosophy. After one such
+    #   subcluster the sub-leaves are depth>=1 and the detector (top-level only) no longer fires -> no loop.
+    #   Keyed on the cand's `cross_hidden` field (the detector's hits), NOT on split_kind: a leaf can carry a
+    #   same-lineage df_present subtype (→ split_kind 'children'/'siblings') AND a cross-lineage co-cluster at
+    #   once, and the hidden foreign identity must still force the hard hold.
+    cross_hold=[]
+    for c in cands:
+        _hid=[l for l in (c.get("cross_hidden") or []) if l and l!=c.get("label")]
+        if not _hid: continue
+        _seen=set(); _cand=[]
+        for l in [c.get("label","")]+list(c.get("resolvable_children") or [])+_hid:
+            if not l or l in _seen: continue
+            _seen.add(l); _cand.append(l)
+        cross_hold.append({"cluster_path":c["cluster_path"],"n_cells":c["n_cells"],"label":c["label"],
+                           "hidden":_hid,"candidates":_cand})
+    _chp={c["cluster_path"] for c in cross_hold}
+    cands=[c for c in cands if c["cluster_path"] not in _chp]
     _rec=round(max((c["start_resolution"] for c in cands), default=0.5), 2) if cands else None
     _resmap={c["cluster_path"]: c["start_resolution"] for c in cands}     # per-cluster resolution
     return {"split_candidates":cands,"paths":[c["cluster_path"] for c in cands],
@@ -4225,6 +4372,7 @@ def _finalize_review(decisions, st, out, max_depth=1, large_min_n=1500):
             "floored_over_anchor":floored_over,                     # RELABEL (not a split): leaves floored to an ancestor despite a clear_top + excl_on>=2 subtype anchor
             "df_present_subtype":df_present_sub,                    # RELABEL: leaves floored because a df_present (specific defining fold-ON) same-lineage subtype was buried by ambient signal
             "must_descend":must_descend,                            # UN-BYPASSABLE: a never-descended large class/region floor -> a descend is mandatory (--accept-large has no effect; only --force)
+            "cross_lineage_hold":cross_hold,                        # UN-BYPASSABLE: a resolved leaf hiding a different-lineage co-cluster -> an explicit two-term subcluster is mandatory (--accept-large has no effect; only --force)
             "axis_continuum":axis_cont,                              # (1) continuum: label by the context_axis pole and stop rather than re-splitting
             "converged_stop":converged,                             # (2) Delta-separation stop: the same mixture as the parent -> re-splitting is futile
             "max_split_depth":max_depth,"large_min_n":large_min_n,
@@ -4279,6 +4427,24 @@ def cmd_finalize(a):
               f"   - To proceed with a legitimate reason: --force (and record the reason in rationale). Details: {rp}", flush=True)
         for c in md[:40]:
             print(f"  [descend!] {c['cluster_path']} n={c['n_cells']} '{c['label']}' — must be descended into this node's KG children", flush=True)
+        sys.exit(3)
+    # CROSS-LINEAGE HARD BLOCK: a resolved leaf hiding a genuinely different-lineage population. The
+    #   detector's per-cell co-detection of >=2 of the hidden term's OWN exclusive defining markers is
+    #   ambient-proof, so this is NOT advisory — it cannot be bypassed with --accept-large (only --force,
+    #   with a rationale). The assigned lineage has no KG child carrying the hidden identity, so the fix is an
+    #   EXPLICIT two-term subcluster, not a plain re-split; after it the sub-leaves are depth>=1 and the
+    #   detector no longer fires (no loop). Guards the exact failure this dataset hit: a leaf confidently
+    #   'mast cell' hiding a choroid plexus epithelial subset (Folr1/Kcne2 ~73x, co-detected) that a
+    #   within-lineage judge dismisses as ambient (it checks Epcam/Pecam1, never the hidden term's own DFs).
+    clh=review.get("cross_lineage_hold") or []
+    if clh and not a.force:
+        print(f"[finalize][BLOCK] {len(clh)} resolved leaf/leaves hide a DIFFERENT-lineage population co-clustered under a confident label ({sum(c['n_cells'] for c in clh)} cells in total). "
+              f"The h5ad was not written — **--accept-large cannot bypass this** (the hidden identity's own exclusive defining markers are fold-ON and co-detected per-cell, which ambient never is).\n"
+              f"  The assigned lineage has no KG child carrying this identity, so a plain `subcluster --paths` cannot surface it — separate it on an explicit two-term axis:\n", flush=True)
+        for c in clh:
+            print(f"   - {c['cluster_path']} n={c['n_cells']} '{c['label']}' hides {', '.join(c['hidden'][:4])}  ->  "
+                  f"subcluster --out {a.out} --paths '[\"{c['cluster_path']}\"]' --candidates '{json.dumps(c['candidates'])}'  -> re-judge -> finalize", flush=True)
+        print(f"   - To finalize as-is (genuine ambient, verified by eye in the data): --force and record the reason in rationale. Details: {rp}", flush=True)
         sys.exit(3)
     # FLOORED-OVER-ANCHOR HOLD: a RELABEL, not a split. The engine pointed at a specific subtype with
     #   clear_top + excl_on>=2 (its own exclusive markers ON, no strong negative leak) and the agent floored

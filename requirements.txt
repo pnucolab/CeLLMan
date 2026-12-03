@@ -3,10 +3,21 @@ anndata>=0.10
 scanpy>=1.10
 igraph>=0.11
 leidenalg>=0.10
-# PINNED, not incidental: with scanpy 1.11, pynndescent >= 0.6 returns a scipy sparse ARRAY with no
-# .getnnz(), so `descend` crashes on duplicate-heavy marker axes. Without the pin every agent invents
-# its own workaround shim, and that shim is itself a source of run-to-run variance.
-pynndescent<0.6
+# WAS pinned <0.6, and the pin is released. It was there because, with scanpy 1.11, pynndescent 0.6
+# was reported to make `sc.pp.neighbors` return a scipy sparse ARRAY with no .getnnz(), crashing
+# `descend` on duplicate-heavy marker axes -- and because each agent then invented its own workaround
+# shim, which was itself a source of run-to-run variance.
+#
+# Released for two reasons. It no longer reproduces: on scanpy 1.11.5 with pynndescent 0.6.0, a
+# duplicate-heavy sparse marker axis goes through neighbors and leiden cleanly, and this repository
+# carries no .getnnz() call or workaround shim anywhere. And it CONFLICTED: SSAF-T's verified GPU
+# lock pins pynndescent==0.6.0, so installing these requirements over that stack silently downgraded
+# half of it.
+#
+# The evidence is one synthetic axis plus annotation runs on a 0.6.0 environment, not an exhaustive
+# check. If `descend` ever fails this way again, pin the version it fails on and say which -- do not
+# restore a blanket <0.6.
+pynndescent
 numpy
 scipy
 pandas
